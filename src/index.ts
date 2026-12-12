@@ -80,7 +80,7 @@ const CANTON_NAMES = SUPPORTED_CANTONS.map((c) => c.name) as [string, ...string[
 const DEFAULT_SEARCH_LIMIT = 20;
 const CATEGORY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MCP_REQUEST_MAX_BYTES = 64 * 1024;
-const SERVER_INFO = { name: "joomil-mcp", version: "1.3.3" };
+const SERVER_INFO = { name: "joomil-mcp", version: "1.3.6" };
 const ACTIVE_SCOPE = "active_general_v1";
 
 class JoomilApiError extends Error {
@@ -466,7 +466,7 @@ function extractPrices(query: string): PriceExtraction {
   return price;
 }
 
-function removePricePhrases(query: string): string {
+function removePricePhrases(query: string, monthlyRent = false): string {
   const betweenPattern = new RegExp(
     String.raw`(?:entre|between)\s+${AMOUNT_PATTERN}\s+(?:et|and|a|à|-|–|—)\s+${AMOUNT_PATTERN}`,
     "gi"
@@ -478,14 +478,14 @@ function removePricePhrases(query: string): string {
   const suffixedCurrencyPattern = /\b\d+(?:[\s'’.,]\d{3})*(?:[,.]\d{1,2})?(?:\s*[kK])?\s*(?:CHF|francs?)\b/gi;
   const standaloneKPattern = /\b\d+(?:[,.]\d+)?\s*k\b/gi;
 
-  return query
-    .replace(betweenPattern, " ")
-    .replace(rangePattern, " ")
-    .replace(maxPattern, " ")
-    .replace(minPattern, " ")
-    .replace(prefixedCurrencyPattern, " ")
-    .replace(suffixedCurrencyPattern, " ")
-    .replace(standaloneKPattern, " ");
+  // A monthly rent suffix belongs to the matched amount, not the product
+  // text. Don't remove other periods or standalone duration constraints.
+  const monthlySuffix = String.raw`(?:\s*(?:par\s+mois\b|/\s*mois\b|mensuel(?:le)?s?\b))?`;
+  const patterns = [betweenPattern, rangePattern, maxPattern, minPattern,
+    prefixedCurrencyPattern, suffixedCurrencyPattern, standaloneKPattern];
+  return patterns.reduce((text, pattern) => text.replace(monthlyRent
+    ? new RegExp(`(?:${pattern.source})${monthlySuffix}`, pattern.flags)
+    : pattern, " "), query);
 }
 
 function cantonAliases(canton: CantonDef): string[] {
@@ -588,10 +588,16 @@ function buildCleanQuery(
   queryWithoutPrice: string,
   canton: CantonMatch,
   location: string | null,
-  category: CategorySuggestion | null
+  category: CategorySuggestion | null,
+  rentalCategory: boolean
 ): string | null {
   let cleaned = removeCantonPhrase(queryWithoutPrice, canton);
   cleaned = removeLocationPhrase(cleaned, location);
+  if (rentalCategory) {
+    cleaned = cleaned
+      .replace(/(?:^|\s)(?:[aà]\s+louer|en\s+location)(?=\s|$)/giu, " ")
+      .replace(/(?:^|\s)location\s+(?:d['’]|(?:de|du|des)\s+)?(?=(?:appartements?|apparts?|studios?|maisons?|villas?)\b)/giu, " ");
+  }
 
   // Without a category filter, dropping product words can silently broaden the search.
   const removableTerms = new Set(category?.matchedTerms.filter((term) => CATEGORY_REMOVE_TERMS.has(term)));
@@ -612,14 +618,25 @@ function buildCleanQuery(
 }
 
 function buildFilterSuggestion(query: string, taxonomy: Taxonomy) {
-  const prices = extractPrices(query);
-  const withoutPrice = removePricePhrases(query);
+  const category = suggestCategory(taxonomy, removePricePhrases(query));
+  const rentalCategory = category !== null &&
+    (taxonomy.paths.get(category.category.id)?.some(({ id }) => id === 339) ?? false);
+  // Only normalize monthly budget/loyer expressions once a rental category
+  // gives the monthly amount its meaning. Require an amount immediately
+  // afterwards, so "location mensuelle" and other duration text survive.
+  const priceQuery = rentalCategory ? query.replace(
+    /(?<![\p{L}\p{N}])(?:budget\s+mensuel|loyer(?:\s+mensuel)?)\s*(?:(?:de|maximum|max)\s+|:\s*)?(?=(?:CHF\s*)?\d)/giu,
+    "budget "
+  ) : query;
+  const prices = extractPrices(priceQuery);
+  const withoutPrice = removePricePhrases(priceQuery);
   const canton = findCanton(withoutPrice);
   const location = findLocation(withoutPrice, canton);
-  const category = suggestCategory(taxonomy, withoutPrice);
+  const hasPrice = prices.price_min !== null || prices.price_max !== null;
+  const textWithoutPrice = rentalCategory && hasPrice ? removePricePhrases(priceQuery, true) : withoutPrice;
   const hasUsedCondition = /\bd['’]occasion\b/i.test(withoutPrice);
   const q = category?.categoryOnly ? null
-    : buildCleanQuery(withoutPrice.replace(/\bd['’]occasion\b/gi, " "), canton, location, category);
+    : buildCleanQuery(textWithoutPrice.replace(/\bd['’]occasion\b/gi, " "), canton, location, category, rentalCategory);
   const sort = prices.price_max !== null ? "price_asc" : "recent";
   const warnings: string[] = [];
 

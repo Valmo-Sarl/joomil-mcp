@@ -192,6 +192,55 @@ This MCP server is **read-only** and uses **public data only**.
 - **Currency**: all prices are in CHF. Listings may have `price.amount: null` (price on request) or `0` (free).
 - **Upstream errors**: Joomil API failures are returned as MCP tool errors with `isError: true`.
 
+## v1.3.6 — Golf automotive disambiguation (deployed 2026-12-08)
+
+`Golf GTI`, `Golf GTD`, `Golf GTE` and `Golf R` are explicit aliases
+for passenger cars (101), retaining the full model wording in `q`.
+Bare Golf and sports-related Golf still use the sports category.
+Offline tests and typecheck pass. Live `Golf GTI dans le canton de Vaud`
+now selects 101 and keeps `q: "Golf GTI"` and `canton: "Vaud"`; the
+current search returns zero listings. `clubs de golf` still selects
+10114, and the monthly rent regression still returns seven listings.
+Cloudflare version `00ec697c-ea96-4f47-ad3a-163d0db06042` took 100%
+of traffic at 13:51:08 UTC (deployment `cae8c6a5-2bf9-442f-8ba9-b977b69d4c6d`).
+Rollback: v1.3.5 `277ffac8-5612-4668-ad0e-c3a36889c142`.
+
+## v1.3.5 — monthly rent wording variants (deployed 2026-12-08)
+
+Rental category suggestions also consume `location appartement` /
+`location d’appartement` and monthly budget or rent prefixes attached
+to amounts, including `budget mensuel 2500 CHF` and `loyer mensuel 2500`.
+Additional keywords such as `balcon` or `location de parking` remain
+searchable. Offline protocol and typecheck pass (15 tests, one optional
+taxonomy snapshot test skipped). Production verification of the exact
+monthly-budget query, the previous two price phrasings and the rent
+without currency returned seven listings each; the balcony variant
+returned three. Cloudflare version `277ffac8-5612-4668-ad0e-c3a36889c142`
+took 100% of traffic at 13:48:08 UTC (deployment
+`d515424c-a1de-4ab6-a12d-65c8bb9c618e`); rollback is v1.3.4
+`1d6ee472-33a0-44e8-8b35-ee3c91bc4d4d`. No origin or binding change.
+
+## v1.3.4 — monthly residential rent queries (deployed 2026-12-08)
+
+When `suggest_filters` identifies a category under Immobilier → Locations,
+it removes redundant `à louer` / `en location` wording. If a price was
+also identified, a monthly suffix attached to that price (`par mois`,
+`/mois`, `mensuel`) is consumed with the amount. Product requirements,
+other rental periods and unresolved or sale categories retain their text.
+The regression query `appartement à louer à Genève pour 2’500 CHF par mois`
+produces `cat_id: 10255`, `price_max: 2500`, `canton: "Geneve"`,
+`location: "Genève"` and `q: null`. Public MCP verification before
+deployment returned zero results with the old `q: "louer par mois"` and
+seven with the same structured filters and no text query. Counts are
+inventory-dependent. Offline protocol regressions and typecheck pass.
+Cloudflare version `1d6ee472-33a0-44e8-8b35-ee3c91bc4d4d` took 100% of
+traffic at 13:44:14 UTC (deployment `a645a751-e211-4912-9bf9-61b94943d9d6`).
+The production MCP `2026-07-28` reports 1.3.4, returns `q: null` for the
+exact rent query, and its subsequent search returns seven listings.
+The balcony and previous Vaud bicycle regressions also pass live.
+Previous Worker `8433fcd8-7616-4bac-8b3b-3743fab21202` is the rollback
+point. No origin PHP or binding changes.
+
 ## v1.3.3 — budget phrase parsing (deployed 2026-11-27)
 
 `suggest_filters` now consumes the full `à moins de` / `à plus de` price phrase.

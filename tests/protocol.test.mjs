@@ -34,7 +34,15 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
       cat(28, 0, "Branche restreinte", "annonces-erotiques"),
       cat(99901, 28, "Nouveau descendant", "flat-new-child"),
       cat(99902, 99901, "Nouveau petit-enfant", "flat-new-grandchild"),
-      cat(99903, 99904, "Parent inconnu", "unknown-tree")];
+      cat(99903, 99904, "Parent inconnu", "unknown-tree"),
+      cat(16, 0, "Immobilier", "immobilier"),
+      cat(339, 16, "Locations", "immobilier/locations"),
+      cat(340, 16, "Ventes", "immobilier/ventes"),
+      cat(10255, 339, "Appartements", "immobilier/locations/appartements"),
+      cat(10260, 340, "Appartements", "immobilier/ventes/appartements"),
+      cat(4, 0, "Automobiles", "automobiles"),
+      cat(101, 4, "Voitures de tourisme", "automobiles/voitures"),
+      cat(10114, 16040, "Golf", "sport-loisirs/golf")];
     const scope = "active_general_v1";
     const ad = { id: 123, title: "Livre fictif", description: "Texte fictif", price: 12,
       url: "https://www.joomil.ch/annonce/livre/123", category,
@@ -129,7 +137,7 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
       const result = await rpc(client, "initialize", { protocolVersion: "2025-03-26", capabilities: {},
         clientInfo: { name: "isolated-fixture", version: "1" } });
       assert.equal(result.serverInfo.name, "joomil-mcp");
-      assert.equal(result.serverInfo.version, "1.3.3");
+      assert.equal(result.serverInfo.version, "1.3.6");
       assert.ok(client.session);
       await rpc(client, "notifications/initialized", undefined, true);
       return client;
@@ -151,7 +159,7 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
       assert.ok(!result.isError, JSON.stringify(result));
       return result.structuredContent ?? JSON.parse(result.content.at(-1).text);
     }
-    assert.equal((await tool(a, "get_categories", { parent_id: 0 })).total, 4);
+    assert.equal((await tool(a, "get_categories", { parent_id: 0 })).total, 6);
     const search = await tool(a, "search_classifieds", { q: "livre", limit: 1 });
     assert.equal(search.results[0].id, 123);
     assert.equal(search.results[0].price.currency, "CHF");
@@ -193,11 +201,48 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
       assert.equal(suggestion.price_max, price, query);
       assert.equal(suggestion.q, q, query);
     }
+    const rent = (await tool(b, "suggest_filters", {
+      query: "appartement à louer à Genève pour 2’500 CHF par mois",
+    })).filters;
+    assert.deepEqual([rent.cat_id, rent.canton, rent.location, rent.price_max, rent.q],
+      [10255, "Geneve", "Genève", 2500, null]);
+    await tool(b, "search_classifieds", rent);
+    assert.equal(searches.at(-1).q, undefined);
+    assert.equal(searches.at(-1).cat_id, "10255");
+    assert.equal(searches.at(-1).price_max, "2500");
+    for (const [query, category, q] of [
+      ["appartement à louer à Genève avec balcon sous CHF 2500 par mois", 10255, "balcon"],
+      ["appartement à louer à Genève pour 2500 CHF par semaine", 10255, "par semaine"],
+      ["appartement à Genève pour 2500 CHF par mois", null, "appartement par mois"],
+      ["appartement à vendre à Genève pour 2500 CHF par mois", 10260, "vendre par mois"],
+    ]) {
+      const actual = (await tool(b, "suggest_filters", { query })).filters;
+      assert.equal(actual.cat_id, category, query);
+      assert.equal(actual.q, q, query);
+    }
+    for (const [query, q] of [
+      ["location appartement à Genève budget mensuel 2500 CHF", null],
+      ["location d’appartement à Genève budget mensuel de CHF 2500", null],
+      ["location appartement à Genève loyer mensuel 2500", null],
+      ["location appartement à Genève avec balcon budget mensuel 2500 CHF", "balcon"],
+      ["appartement à louer à Genève pour 2500 CHF avec location de parking", "location parking"],
+    ]) {
+      const actual = (await tool(b, "suggest_filters", { query })).filters;
+      assert.deepEqual([actual.cat_id, actual.canton, actual.location, actual.price_max, actual.q],
+        [10255, "Geneve", "Genève", 2500, q], query);
+    }
     const bike = await tool(b, "suggest_filters", { query: "vélo d'occasion moins de 500 CHF canton de Vaud" });
     assert.equal(bike.filters.cat_id, 78);
     assert.equal(bike.filters.q, "vélo");
     assert.equal(bike.filters.canton, "Vaud");
     assert.equal(bike.filters.price_max, 500);
+    for (const [query, cat_id, q] of [
+      ["Golf GTI dans le canton de Vaud", 101, "Golf GTI"],
+      ["clubs de golf dans le canton de Vaud", 10114, "clubs golf"],
+    ]) {
+      const { filters: result } = await tool(b, "suggest_filters", { query });
+      assert.deepEqual([result.cat_id, result.q, result.canton], [cat_id, q, "Vaud"], query);
+    }
     const budgetQueries = [
       ["vélo complet d’occasion à moins de CHF 500 dans le canton de Vaud", null, null, 500, "vélo complet"],
       ["vélo complet d'occasion à moins de 500 CHF dans le canton de Vaud", null, null, 500, "vélo complet"],
@@ -310,7 +355,7 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
     const discovery = await modern("server/discover");
     assert.equal(discovery.status, 200, JSON.stringify(discovery.message));
     assert.ok(discovery.message.result.supportedVersions.includes(modernRevision));
-    assert.equal(discovery.message.result._meta["io.modelcontextprotocol/serverInfo"].version, "1.3.3");
+    assert.equal(discovery.message.result._meta["io.modelcontextprotocol/serverInfo"].version, "1.3.6");
     const modernList = await modern("tools/list");
     assert.equal(modernList.status, 200);
     assert.deepEqual(modernList.message.result.tools.map(({ name, annotations }) => ({ name, annotations })),
@@ -327,7 +372,7 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
     assert.equal(modernSearch.message.result.structuredContent.results[0].id, 123);
     for (const [name, args, key, value] of [
       ["get_classified", { id: 123 }, "boost", "star"],
-      ["get_categories", { parent_id: 0 }, "total", 4],
+      ["get_categories", { parent_id: 0 }, "total", 6],
       ["get_cantons", {}, "total", 12],
     ]) {
       const result = await modern("tools/call", { name, arguments: args });

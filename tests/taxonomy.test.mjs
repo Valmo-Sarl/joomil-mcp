@@ -34,6 +34,8 @@ test("aliases never select unrelated siblings; duplicate names need disambiguati
   ]);
   for (const [query, expected] of [
     ["vélo d'occasion canton de Vaud", 78], ["porte vélo", 123], ["Golf", 10114], ["VW Golf 2018", 101],
+    ["Golf GTI dans le canton de Vaud", 101], ["Golf GTD", 101], ["Golf GTE", 101],
+    ["Golf R", 101], ["clubs de golf dans le canton de Vaud", 10114],
     ["Figurines", 500], ["Automobiles", 4], ["scooter", 75], ["appartement à louer à Sion", 10255],
     ["appartement à vendre à Sion", 10260], ["appartement à Sion", undefined],
     ["Accessoires", undefined], ["rien qui corresponde", undefined],

@@ -115,7 +115,7 @@ export function apiRequest(
   // Workers supports follow/manual, not the browser's "error" mode.
   // joomilFetch rejects every non-2xx response, including redirects.
   return new Request(url, { redirect: "manual", headers: {
-    "User-Agent": "joomil-mcp/1.3.3",
+    "User-Agent": "joomil-mcp/1.3.6",
     "X-Joomil-MCP-Token": token,
   } });
 }

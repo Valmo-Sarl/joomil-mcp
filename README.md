@@ -193,6 +193,27 @@ This MCP server is **read-only** and uses **public data only**.
 - **Currency**: all prices are in CHF. Listings may have `price.amount: null` (price on request) or `0` (free).
 - **Upstream errors**: Joomil API failures are returned as MCP tool errors with `isError: true`.
 
+## v1.3.7 — Legacy session expiration and tool counts (2026-12-14)
+
+- Legacy connections expire after 24 hours without a new connection to the
+  session (request or stream reconnect). The existing SDK teardown path
+  releases the object's SQLite storage. An expired identifier returns HTTP
+  404; the client can initialize a new session. The stateless protocol is
+  unchanged. Existing objects start the timer on their next wake; there is no
+  inventory scan or deletion of dormant objects as part of deployment.
+- `joomil_mcp_tool_usage` (Workers Analytics Engine) records the tool name,
+  protocol (`session` or `stateless`) and outcome (`success`, `empty` for an
+  empty search, or `error`) after the SDK accepts a tool call. Aggregate with
+  `SUM(_sample_interval)`, grouped by `blob1`, `blob2` and `blob3`. This
+  measures tool calls, not users, clicks or transport disconnects. It records
+  no tool arguments, IP, session ID or ad ID; measurement failure cannot fail
+  an MCP call.
+- Workers Logs is independent and is not enabled by this change. If enabled
+  separately for diagnosis, review captured request metadata and sampling.
+  Before deployment, review the Analytics Engine binding, verify a legacy
+  session and a stateless call, and confirm test points reach the dataset.
+  Dormant storage recovery is a separate operation.
+
 ## v1.3.6 — Golf automotive disambiguation (deployed 2026-12-08)
 
 `Golf GTI`, `Golf GTD`, `Golf GTE` and `Golf R` are explicit aliases

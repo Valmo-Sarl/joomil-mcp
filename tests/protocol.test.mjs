@@ -137,7 +137,7 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
       const result = await rpc(client, "initialize", { protocolVersion: "2025-03-26", capabilities: {},
         clientInfo: { name: "isolated-fixture", version: "1" } });
       assert.equal(result.serverInfo.name, "joomil-mcp");
-      assert.equal(result.serverInfo.version, "1.3.6");
+      assert.equal(result.serverInfo.version, "1.3.7");
       assert.ok(client.session);
       await rpc(client, "notifications/initialized", undefined, true);
       return client;
@@ -355,7 +355,7 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
     const discovery = await modern("server/discover");
     assert.equal(discovery.status, 200, JSON.stringify(discovery.message));
     assert.ok(discovery.message.result.supportedVersions.includes(modernRevision));
-    assert.equal(discovery.message.result._meta["io.modelcontextprotocol/serverInfo"].version, "1.3.6");
+    assert.equal(discovery.message.result._meta["io.modelcontextprotocol/serverInfo"].version, "1.3.7");
     const modernList = await modern("tools/list");
     assert.equal(modernList.status, 200);
     assert.deepEqual(modernList.message.result.tools.map(({ name, annotations }) => ({ name, annotations })),

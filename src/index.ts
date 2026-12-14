@@ -1,11 +1,13 @@
 import { McpAgent } from "agents/mcp";
 import { createMcpHandler } from "agents/mcp/server";
+import type { Connection, ConnectionContext } from "agents";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpServer as ModernMcpServer, isLegacyRequest } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { apiRequest, guardMcpRequest, guardMcpTool, guardStatelessMcpTool, type AccessEnv } from "./access";
 import { buildTaxonomy, hasRestrictedPath, restrictedRoots, suggestCategory,
   type CategorySuggestion, type Taxonomy } from "./taxonomy";
+import { measureToolCall } from "./tool-usage";
 
 /**
  * Joomil MCP Server
@@ -23,6 +25,7 @@ import { buildTaxonomy, hasRestrictedPath, restrictedRoots, suggestCategory,
 
 interface Env extends AccessEnv {
   JOOMIL_API_BASE: string;
+  MCP_TOOL_USAGE?: AnalyticsEngineDataset;
 }
 
 interface CategoryLike {
@@ -80,7 +83,8 @@ const CANTON_NAMES = SUPPORTED_CANTONS.map((c) => c.name) as [string, ...string[
 const DEFAULT_SEARCH_LIMIT = 20;
 const CATEGORY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MCP_REQUEST_MAX_BYTES = 64 * 1024;
-const SERVER_INFO = { name: "joomil-mcp", version: "1.3.6" };
+const LEGACY_SESSION_DEADLINE_KEY = "joomil:legacy-session-deadline";
+const SERVER_INFO = { name: "joomil-mcp", version: "1.3.7" };
 const ACTIVE_SCOPE = "active_general_v1";
 
 class JoomilApiError extends Error {
@@ -871,10 +875,14 @@ type RegisterJoomilTool = <I extends z.ZodRawShape, O extends z.ZodRawShape>(
 ) => void;
 
 function registerJoomilTools(
-  register: RegisterJoomilTool,
+  registerTool: RegisterJoomilTool,
   env: Env,
+  protocol: "session" | "stateless",
   checkQuota: () => Promise<429 | 503 | null>,
 ): void {
+  const register: RegisterJoomilTool = (name, config, callback) => {
+    registerTool(name, config, (args) => measureToolCall(env.MCP_TOOL_USAGE, protocol, name, () => callback(args)));
+  };
   const checkToolQuota = async () => {
     const status = await checkQuota().catch(() => 503 as const);
     return status === null ? null : toError({
@@ -1171,6 +1179,60 @@ function registerJoomilTools(
 
 export class JoomilMCP extends McpAgent<Env> {
   server = new McpServer(SERVER_INFO);
+  protected readonly legacySessionIdleMs: number = 24 * 60 * 60 * 1000;
+
+  override async onStart(props?: Record<string, unknown>): Promise<void> {
+    await super.onStart(props);
+    const previous = this.sessionDeadline();
+    if (previous !== undefined && (await this.listSchedules()).some((job) => job.callback === "expireIdleSession")) return;
+    // Arm even if the client disappears during initialization. Restore a missing
+    // job after a rollback without resetting the last activity deadline.
+    const deadline = previous ?? Date.now() + this.legacySessionIdleMs;
+    await this.scheduleSessionCheck(Math.max(deadline, Date.now() + 1000));
+    if (previous === undefined) this.ctx.storage.kv.put(LEGACY_SESSION_DEADLINE_KEY, deadline);
+  }
+
+  override async getInitializeRequest() {
+    if (this.sessionExpired()) return undefined;
+    return super.getInitializeRequest();
+  }
+
+  override async onConnect(connection: Connection, context: ConnectionContext): Promise<void> {
+    // The SDK may have admitted the request just before the deadline elapsed.
+    if (this.sessionExpired()) {
+      connection.close(1008, "Session expired; initialize again");
+      return;
+    }
+    this.ctx.storage.kv.put(LEGACY_SESSION_DEADLINE_KEY, Date.now() + this.legacySessionIdleMs);
+    await super.onConnect(connection, context);
+  }
+
+  async expireIdleSession(): Promise<void> {
+    const deadline = this.sessionDeadline();
+    if (deadline === undefined) return;
+    if (deadline > Date.now()) {
+      await this.scheduleSessionCheck(deadline);
+      return;
+    }
+    // Use the pinned SDK's normal DELETE path. Its own alarm clears storage
+    // and closes connections; don't clear it inside the scheduler callback.
+    await this._cf_terminateSession();
+  }
+
+  private sessionDeadline(): number | undefined {
+    return this.ctx.storage.kv.get<number>(LEGACY_SESSION_DEADLINE_KEY);
+  }
+
+  private sessionExpired(): boolean {
+    const deadline = this.sessionDeadline();
+    return deadline !== undefined && deadline <= Date.now();
+  }
+
+  private async scheduleSessionCheck(deadline: number): Promise<void> {
+    // Schedule timestamps use seconds; round up so a check never fires early.
+    const at = Math.ceil(deadline / 1000) * 1000;
+    await this.schedule(new Date(at), "expireIdleSession", at, { idempotent: true });
+  }
 
   async init(): Promise<void> {
     registerJoomilTools((name, config, callback) => {
@@ -1179,7 +1241,7 @@ export class JoomilMCP extends McpAgent<Env> {
       this.server.registerTool<typeof outputSchema, typeof inputSchema>(
         name, { ...config, inputSchema, outputSchema }, (args) => callback(inputSchema.parse(args)),
       );
-    }, this.env, () => guardMcpTool(this.env, this.ctx.id.toString()));
+    }, this.env, "session", () => guardMcpTool(this.env, this.ctx.id.toString()));
   }
 }
 
@@ -1197,7 +1259,7 @@ export default {
         server.registerTool(name, {
           ...config, inputSchema: z.object(config.inputSchema), outputSchema: z.object(config.outputSchema),
         }, callback);
-      }, env, () => guardStatelessMcpTool(env, request));
+      }, env, "stateless", () => guardStatelessMcpTool(env, request));
       return server;
     }, { route: "/mcp", legacy: "reject", maxRequestBodySize: MCP_REQUEST_MAX_BYTES, maxSubscriptions: 0 })(request, env, ctx);
   },

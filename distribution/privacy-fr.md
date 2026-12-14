@@ -59,6 +59,12 @@ sur le site, couverte par sa politique générale.
   atteignent l'étape de nettoyage ; ce n'est pas une garantie de délai maximal
   en l'absence de trafic. Documenter la durée et le sort exact de ces
   compteurs, du cache de catégories et des états de session.
+- Version 1.3.7 (14.12.2026) : expiration des sessions de
+  l'ancien protocole après 24 h sans activité et mesure des appels d'outil
+  dans Analytics Engine par nom d'outil, protocole et résultat uniquement.
+  La mesure ne collecte ni paramètres de recherche, ni IP, ni identifiant
+  de session ou d'annonce. Confirmer le déploiement et les réglages effectifs
+  avant de présenter ces mesures comme actives.
 - Avant de livrer le lien aux catalogues, compléter le texte public : finalités,
   prestataires et transferts applicables, durées par catégorie de données,
   moyens d'exercer les droits. Confirmer que les champs publics répertoriés

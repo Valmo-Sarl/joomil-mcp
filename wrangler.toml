@@ -26,4 +26,8 @@ name = "MCP_IP_LIMITER"
 namespace_id = "2026111902"
 simple = { limit = 600, period = 60 }
 
+[[analytics_engine_datasets]]
+binding = "MCP_TOOL_USAGE"
+dataset = "joomil_mcp_tool_usage"
+
 # JOOMIL_API_TOKEN is a Worker secret, never a plaintext [vars] value.

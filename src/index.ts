@@ -84,6 +84,7 @@ const DEFAULT_SEARCH_LIMIT = 20;
 const CATEGORY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MCP_REQUEST_MAX_BYTES = 64 * 1024;
 const LEGACY_SESSION_DEADLINE_KEY = "joomil:legacy-session-deadline";
+const HISTORICAL_SESSION_CLEANUP_KEY = "joomil:historical-session-cleanup";
 const SERVER_INFO = { name: "joomil-mcp", version: "1.3.7" };
 const ACTIVE_SCOPE = "active_general_v1";
 
@@ -1217,6 +1218,47 @@ export class JoomilMCP extends McpAgent<Env> {
     // Use the pinned SDK's normal DELETE path. Its own alarm clears storage
     // and closes connections; don't clear it inside the scheduler callback.
     await this._cf_terminateSession();
+  }
+
+  // Private Worker binding only. The older SDK stored the transport but not
+  // the object name required to start Agents when addressed by inventory ID.
+  async _armHistoricalSessionCleanup(): Promise<{ status: string; deadline?: number }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const storage = this.ctx.storage;
+      const alarm = await storage.getAlarm();
+      const armed = storage.kv.get<number>(HISTORICAL_SESSION_CLEANUP_KEY);
+      if (!this.isHistoricalSession()) return { status: "skipped" };
+      if (armed !== undefined && alarm === armed) return { status: "armed", deadline: armed };
+      if (alarm !== null) return { status: "skipped" };
+      const deadline = armed ?? Date.now() + this.legacySessionIdleMs;
+      await storage.setAlarm(deadline);
+      storage.kv.put(HISTORICAL_SESSION_CLEANUP_KEY, deadline);
+      return { status: "armed", deadline };
+    });
+  }
+
+  override async alarm(): Promise<void> {
+    const storage = this.ctx.storage;
+    if (storage.kv.get(HISTORICAL_SESSION_CLEANUP_KEY) === undefined) return super.alarm();
+    const handled = await this.ctx.blockConcurrencyWhile(async () => {
+      const deadline = storage.kv.get<number>(HISTORICAL_SESSION_CLEANUP_KEY);
+      if (deadline === undefined || !this.isHistoricalSession()) {
+        storage.kv.delete(HISTORICAL_SESSION_CLEANUP_KEY);
+        return false;
+      }
+      if (deadline > Date.now()) await storage.setAlarm(deadline);
+      else await storage.deleteAll();
+      return true;
+    });
+    if (!handled) await super.alarm();
+  }
+
+  private isHistoricalSession(): boolean {
+    const kv = this.ctx.storage.kv;
+    const transport = kv.get("transportType");
+    return (transport === "streamable-http" || transport === "sse") &&
+      kv.get("initializeRequest") === undefined && this.sessionDeadline() === undefined &&
+      this.ctx.getWebSockets().length === 0;
   }
 
   private sessionDeadline(): number | undefined {

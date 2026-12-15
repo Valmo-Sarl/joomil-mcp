@@ -199,8 +199,8 @@ This MCP server is **read-only** and uses **public data only**.
   session (request or stream reconnect). The existing SDK teardown path
   releases the object's SQLite storage. An expired identifier returns HTTP
   404; the client can initialize a new session. The stateless protocol is
-  unchanged. Existing objects start the timer on their next wake; there is no
-  inventory scan or deletion of dormant objects as part of deployment.
+  unchanged. Existing sessions that the SDK can start arm the timer on their
+  next wake. Deployment does not scan the inventory.
 - `joomil_mcp_tool_usage` (Workers Analytics Engine) records the tool name,
   protocol (`session` or `stateless`) and outcome (`success`, `empty` for an
   empty search, or `error`) after the SDK accepts a tool call. Aggregate with
@@ -212,7 +212,18 @@ This MCP server is **read-only** and uses **public data only**.
   separately for diagnosis, review captured request metadata and sampling.
   Before deployment, review the Analytics Engine binding, verify a legacy
   session and a stateless call, and confirm test points reach the dataset.
-  Dormant storage recovery is a separate operation.
+  Analytics Engine is not enabled on the production account; the expiration
+  release is deployed without that binding.
+
+### Historical dormant objects
+
+The older SDK did not persist the object name needed by current Agents when
+addressed by inventory ID. The private `_armHistoricalSessionCleanup` RPC
+checks for the old transport record and skips objects with current session data,
+an existing alarm, or a WebSocket. It arms a 24-hour alarm and rechecks the
+session state before clearing storage. Repeat calls preserve the deadline.
+Run it through a private binding against a fixed inventory lot. Compare the
+same IDs and the account storage metric after expiry before expanding the lot.
 
 ## v1.3.6 — Golf automotive disambiguation (deployed 2026-12-08)
 

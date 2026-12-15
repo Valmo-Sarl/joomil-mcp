@@ -56,6 +56,15 @@ test("legacy sessions renew on real activity, run SDK teardown when idle, and re
           await this.env.FIXTURE_EVENTS.fetch("http://fixture.invalid/destroy", { method: "POST" });
           await super.destroy();
         }
+        async _seedHistoricalSession(transport = "streamable-http") {
+          this.ctx.storage.kv.put("transportType", transport);
+        }
+        async _historicalSnapshot() {
+          return JSON.stringify({
+            transport: this.ctx.storage.kv.get("transportType"),
+            alarm: await this.ctx.storage.getAlarm(),
+          });
+        }
       }
     `);
     let observeDestruction;
@@ -137,6 +146,26 @@ test("legacy sessions renew on real activity, run SDK teardown when idle, and re
     const fresh = await rpc("initialize", null, params);
     assert.equal(fresh.status, 200);
     assert.ok(fresh.session && fresh.session !== session, "The client can initialize a new session");
+
+    const freshObject = namespace.get(namespace.idFromName(`streamable-http:${fresh.session}`));
+    await freshObject._seedHistoricalSession();
+    const protectedSession = await freshObject._armHistoricalSessionCleanup();
+    assert.equal(await protectedSession.status, "skipped", "The pilot skips initialized sessions");
+
+    const oldId = namespace.newUniqueId().toString();
+    const historical = namespace.get(namespace.idFromString(oldId));
+    const noSession = await historical._armHistoricalSessionCleanup();
+    assert.equal(await noSession.status, "skipped", "An empty object is ineligible");
+    await historical._seedHistoricalSession();
+    const armed = await historical._armHistoricalSessionCleanup();
+    assert.equal(await armed.status, "armed");
+    const oldDeadline = await armed.deadline;
+    assert.equal(JSON.parse(await historical._historicalSnapshot()).alarm, oldDeadline);
+    const repeated = await historical._armHistoricalSessionCleanup();
+    assert.equal(await repeated.deadline, oldDeadline, "Re-running the pilot does not move the deadline");
+    await wait(Math.max(0, oldDeadline + 1200 - Date.now()));
+    assert.deepEqual(JSON.parse(await historical._historicalSnapshot()), { alarm: null },
+      "The historical alarm removes storage from a legacy object with no stored name");
   } finally {
     if (mf) await mf.dispose();
     await rm(root, { recursive: true, force: true });

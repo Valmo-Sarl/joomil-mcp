@@ -160,6 +160,7 @@ test("legacy sessions renew on real activity, run SDK teardown when idle, and re
     const armed = await historical._armHistoricalSessionCleanup();
     assert.equal(await armed.status, "armed");
     const oldDeadline = await armed.deadline;
+    assert.ok(await armed.databaseBytes > 0, "The measurement includes the old SQLite storage");
     assert.equal(JSON.parse(await historical._historicalSnapshot()).alarm, oldDeadline);
     const repeated = await historical._armHistoricalSessionCleanup();
     assert.equal(await repeated.deadline, oldDeadline, "Re-running the pilot does not move the deadline");

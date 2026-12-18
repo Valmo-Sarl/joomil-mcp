@@ -1222,18 +1222,22 @@ export class JoomilMCP extends McpAgent<Env> {
 
   // Private Worker binding only. The older SDK stored the transport but not
   // the object name required to start Agents when addressed by inventory ID.
-  async _armHistoricalSessionCleanup(): Promise<{ status: string; deadline?: number }> {
+  async _armHistoricalSessionCleanup(): Promise<{ status: "skipped" } | {
+    status: "armed"; deadline: number; databaseBytes: number;
+  }> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const storage = this.ctx.storage;
       const alarm = await storage.getAlarm();
       const armed = storage.kv.get<number>(HISTORICAL_SESSION_CLEANUP_KEY);
       if (!this.isHistoricalSession()) return { status: "skipped" };
-      if (armed !== undefined && alarm === armed) return { status: "armed", deadline: armed };
+      if (armed !== undefined && alarm === armed) {
+        return { status: "armed", deadline: armed, databaseBytes: storage.sql.databaseSize };
+      }
       if (alarm !== null) return { status: "skipped" };
       const deadline = armed ?? Date.now() + this.legacySessionIdleMs;
       await storage.setAlarm(deadline);
       storage.kv.put(HISTORICAL_SESSION_CLEANUP_KEY, deadline);
-      return { status: "armed", deadline };
+      return { status: "armed", deadline, databaseBytes: storage.sql.databaseSize };
     });
   }
 
@@ -1246,8 +1250,19 @@ export class JoomilMCP extends McpAgent<Env> {
         storage.kv.delete(HISTORICAL_SESSION_CLEANUP_KEY);
         return false;
       }
-      if (deadline > Date.now()) await storage.setAlarm(deadline);
-      else await storage.deleteAll();
+      if (deadline > Date.now()) {
+        await storage.setAlarm(deadline);
+        return true;
+      }
+      const beforeBytes = storage.sql.databaseSize;
+      // The Worker's compatibility date predates deleteAll clearing the alarm.
+      await storage.deleteAlarm();
+      await storage.deleteAll();
+      console.log({
+        event: "historical_session_storage_cleared",
+        beforeBytes,
+        afterBytes: storage.sql.databaseSize,
+      });
       return true;
     });
     if (!handled) await super.alarm();

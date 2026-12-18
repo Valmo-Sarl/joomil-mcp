@@ -221,9 +221,11 @@ The older SDK did not persist the object name needed by current Agents when
 addressed by inventory ID. The private `_armHistoricalSessionCleanup` RPC
 checks for the old transport record and skips objects with current session data,
 an existing alarm, or a WebSocket. It arms a 24-hour alarm and rechecks the
-session state before clearing storage. Repeat calls preserve the deadline.
-Run it through a private binding against a fixed inventory lot. Compare the
-same IDs and the account storage metric after expiry before expanding the lot.
+session state before explicitly clearing the alarm and the SQLite storage.
+Repeat calls preserve the deadline. The maintenance RPC returns the size at
+arming; the alarm logs only the sizes before and after cleanup as application
+fields. Run it through a private binding against a fixed inventory lot and
+verify the same IDs in the inventory after expiry before expanding the lot.
 
 ## v1.3.6 — Golf automotive disambiguation (deployed 2026-12-08)
 

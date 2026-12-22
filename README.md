@@ -226,6 +226,10 @@ Repeat calls preserve the deadline. The maintenance RPC returns the size at
 arming; the alarm logs only the sizes before and after cleanup as application
 fields. Run it through a private binding against a fixed inventory lot and
 verify the same IDs in the inventory after expiry before expanding the lot.
+For historical objects opened by ID without a name, the Worker defers the
+Agents SQLite schema migration. Normal MCP startup still runs the migration
+when needed. Use the account's daily SQLite writes, alongside storage usage,
+to size any production lot.
 
 ## v1.3.6 — Golf automotive disambiguation (deployed 2026-12-08)
 

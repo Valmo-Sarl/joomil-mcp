@@ -1181,8 +1181,31 @@ function registerJoomilTools(
 export class JoomilMCP extends McpAgent<Env> {
   server = new McpServer(SERVER_INFO);
   protected readonly legacySessionIdleMs: number = 24 * 60 * 60 * 1000;
+  declare private deferredSchemaInitialization: true | undefined;
+
+  protected override _ensureSchema(): void {
+    // Agents calls this from its constructor, even for a private inventory RPC
+    // or the alarm that will erase an old database. That path needs no SDK schema.
+    if (this.ctx.id.name === undefined && this.isHistoricalSession()) {
+      this.deferredSchemaInitialization = true;
+      return;
+    }
+    super._ensureSchema();
+  }
+
+  #initializeDeferredSchema(): void {
+    if (!this.deferredSchemaInitialization) return;
+    super._ensureSchema();
+    this.deferredSchemaInitialization = undefined;
+  }
+
+  override async __unsafe_ensureInitialized(props?: Record<string, unknown>): Promise<void> {
+    this.#initializeDeferredSchema();
+    await super.__unsafe_ensureInitialized(props);
+  }
 
   override async onStart(props?: Record<string, unknown>): Promise<void> {
+    this.#initializeDeferredSchema();
     await super.onStart(props);
     const previous = this.sessionDeadline();
     if (previous !== undefined && (await this.listSchedules()).some((job) => job.callback === "expireIdleSession")) return;

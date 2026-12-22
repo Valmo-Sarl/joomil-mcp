@@ -62,6 +62,8 @@ test("legacy sessions renew on real activity, run SDK teardown when idle, and re
         async _historicalSnapshot() {
           return JSON.stringify({
             transport: this.ctx.storage.kv.get("transportType"),
+            schemaVersion: this.ctx.storage.kv.get("cf_agents:schema_version"),
+            deadline: this.ctx.storage.kv.get("joomil:legacy-session-deadline"),
             alarm: await this.ctx.storage.getAlarm(),
           });
         }
@@ -69,10 +71,11 @@ test("legacy sessions renew on real activity, run SDK teardown when idle, and re
     `);
     let observeDestruction;
     const destruction = new Promise((resolve) => { observeDestruction = resolve; });
-    mf = new Miniflare(convertV4MiniflareOptions({
-      rootPath: root, modulesRoot: `${root}/bundle`, scriptPath, modules: true,
+    const config = {
+      rootPath: root, modulesRoot: `${root}/bundle`, modules: true,
       compatibilityDate: "2025-03-27", compatibilityFlags: ["nodejs_compat"],
       log: new Log(LogLevel.ERROR),
+      durableObjectsPersist: `${root}/storage`,
       durableObjects: { MCP_OBJECT: { className: "SessionExpiryFixture", useSQLite: true } },
       bindings: { JOOMIL_API_BASE: "https://www.joomil.ch", JOOMIL_API_TOKEN: "M".repeat(43) },
       ratelimits: {
@@ -86,7 +89,28 @@ test("legacy sessions renew on real activity, run SDK teardown when idle, and re
         },
       },
       outboundService: async () => assert.fail("A session fixture must not contact the network"),
-    }));
+    };
+    // Seed old storage before installing JoomilMCP, whose constructor would
+    // otherwise migrate the fixture before the inventory RPC can be tested.
+    mf = new Miniflare(convertV4MiniflareOptions({ ...config, script: `
+      import { DurableObject } from "cloudflare:workers";
+      export class SessionExpiryFixture extends DurableObject {
+        seed(logicalName) {
+          this.ctx.storage.sql.exec("CREATE TABLE cf_agents_schedules (id TEXT PRIMARY KEY)");
+          this.ctx.storage.kv.put("transportType", "streamable-http");
+          if (logicalName) this.ctx.storage.kv.put("__ps_name", logicalName);
+          return this.ctx.storage.sql.databaseSize;
+        }
+      }
+      export default {};
+    ` }));
+    const oldNamespace = await mf.getDurableObjectNamespace("MCP_OBJECT");
+    const oldId = oldNamespace.newUniqueId().toString();
+    const oldDatabaseBytes = await oldNamespace.get(oldNamespace.idFromString(oldId)).seed();
+    const reactivatedName = "streamable-http:historical-resume-fixture";
+    const reactivatedId = oldNamespace.idFromName(reactivatedName).toString();
+    await oldNamespace.get(oldNamespace.idFromName(reactivatedName)).seed(reactivatedName);
+    await mf.setOptions(convertV4MiniflareOptions({ ...config, scriptPath }));
     let id = 0;
     async function rpc(method, session, params) {
       const callId = ++id;
@@ -152,21 +176,38 @@ test("legacy sessions renew on real activity, run SDK teardown when idle, and re
     const protectedSession = await freshObject._armHistoricalSessionCleanup();
     assert.equal(await protectedSession.status, "skipped", "The pilot skips initialized sessions");
 
-    const oldId = namespace.newUniqueId().toString();
-    const historical = namespace.get(namespace.idFromString(oldId));
-    const noSession = await historical._armHistoricalSessionCleanup();
+    const empty = namespace.get(namespace.newUniqueId());
+    const noSession = await empty._armHistoricalSessionCleanup();
     assert.equal(await noSession.status, "skipped", "An empty object is ineligible");
-    await historical._seedHistoricalSession();
+
+    const reactivated = namespace.get(namespace.idFromString(reactivatedId));
+    assert.equal(await (await reactivated._armHistoricalSessionCleanup()).status, "armed");
+    assert.equal(JSON.parse(await reactivated._historicalSnapshot()).schemaVersion, undefined);
+    await reactivated.__unsafe_ensureInitialized();
+    const reactivatedSnapshot = JSON.parse(await reactivated._historicalSnapshot());
+    assert.ok(reactivatedSnapshot.schemaVersion > 0, "Normal startup restores the deferred SDK migration");
+    assert.ok(reactivatedSnapshot.deadline > Date.now(), "Normal startup restores the normal session timer");
+    assert.equal(await (await reactivated._armHistoricalSessionCleanup()).status, "skipped");
+
+    const historical = namespace.get(namespace.idFromString(oldId));
     const armed = await historical._armHistoricalSessionCleanup();
     assert.equal(await armed.status, "armed");
     const oldDeadline = await armed.deadline;
-    assert.ok(await armed.databaseBytes > 0, "The measurement includes the old SQLite storage");
-    assert.equal(JSON.parse(await historical._historicalSnapshot()).alarm, oldDeadline);
+    assert.ok(await armed.databaseBytes <= oldDatabaseBytes + 4096,
+      "Arming adds at most one SQLite page for alarm metadata");
+    assert.deepEqual(JSON.parse(await historical._historicalSnapshot()), { transport: "streamable-http", alarm: oldDeadline },
+      "Arming by ID sets the alarm without running the SDK migration");
     const repeated = await historical._armHistoricalSessionCleanup();
     assert.equal(await repeated.deadline, oldDeadline, "Re-running the pilot does not move the deadline");
+    await mf.setOptions(convertV4MiniflareOptions({ ...config, scriptPath }));
+    const coldNamespace = await mf.getDurableObjectNamespace("MCP_OBJECT");
+    const coldHistorical = coldNamespace.get(coldNamespace.idFromString(oldId));
+    assert.equal(JSON.parse(await coldHistorical._historicalSnapshot()).schemaVersion, undefined,
+      "Restarting the inventory object does not migrate its storage");
     await wait(Math.max(0, oldDeadline + 1200 - Date.now()));
-    assert.deepEqual(JSON.parse(await historical._historicalSnapshot()), { alarm: null },
-      "The historical alarm removes storage from a legacy object with no stored name");
+    const cleaned = JSON.parse(await coldHistorical._historicalSnapshot());
+    assert.equal(cleaned.transport, undefined, "The historical alarm removes storage from a legacy object with no stored name");
+    assert.equal(cleaned.alarm, null);
   } finally {
     if (mf) await mf.dispose();
     await rm(root, { recursive: true, force: true });

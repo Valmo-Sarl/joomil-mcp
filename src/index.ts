@@ -1178,7 +1178,7 @@ function registerJoomilTools(
     );
 }
 
-export class JoomilMCP extends McpAgent<Env> {
+class JoomilMCP extends McpAgent<Env> {
   server = new McpServer(SERVER_INFO);
   protected readonly legacySessionIdleMs: number = 24 * 60 * 60 * 1000;
   declare private deferredSchemaInitialization: true | undefined;
@@ -1324,6 +1324,9 @@ export class JoomilMCP extends McpAgent<Env> {
     }, this.env, "session", () => guardMcpTool(this.env, this.ctx.id.toString()));
   }
 }
+
+// Keep the live namespace class name stable across deployments.
+export class JoomilMCPSessions extends JoomilMCP {}
 
 export default {
   fetch: async (request: Request, env: Env, ctx: ExecutionContext) => {

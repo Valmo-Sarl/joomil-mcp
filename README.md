@@ -231,6 +231,46 @@ Agents SQLite schema migration. Normal MCP startup still runs the migration
 when needed. Use the account's daily SQLite writes, alongside storage usage,
 to size any production lot.
 
+### Session namespace rotation
+
+The public `/mcp` URL and tool definitions stay the same. The stateless
+protocol does not use this namespace. Legacy sessions cannot resume in a
+different namespace: a request with the previous session ID returns
+`404 Session not found`, after which the client must initialize again.
+
+1. Provision `JoomilMCPSessions` with migration `v2` while `MCP_OBJECT`
+   still points to `JoomilMCP`. Verify that an existing session remains
+   usable, record the provisioned deployment version, and confirm that the
+   old and new classes have distinct SQLite namespace IDs.
+2. Change only the `MCP_OBJECT` class to `JoomilMCPSessions`, without a new
+   migration. Upload and compare the candidate's bindings before promoting
+   it: expect only the namespace binding to change. Keep the deployment
+   recorded in step 1 for rollback. Check that a session opened before the
+   switch returns `404`, a fresh session can initialize, and all five tools
+   work on both protocols. Verify that Workers Logs and the public route
+   are unchanged. If the switch must be reversed, return to the version
+   recorded after provisioning, not a version preceding `v2`.
+3. Keep `JoomilMCP` provisioned until the switch has been verified and
+   permanent deletion is separately approved. The class's data, including
+   sessions and alarms, cannot be recovered by reverting the Worker. Check
+   that nothing still binds to it before removing it. Switching alone does
+   not release the old storage; measure account storage after retirement and
+   check that a test session in the new namespace releases its storage after
+   the normal idle timer.
+
+Use the current production release configuration (without the Analytics
+Engine binding while the account cannot accept it) and preserve the existing
+secrets, rate limits, observability and routes throughout.
+
+On 2026-12-23 the provisioning deploy cleared Workers Logs settings even
+though observability was omitted from the release configuration. The saved
+settings were restored and verified before switching the binding. Worker
+version `7f1bb68b-c001-4533-9549-8fcf781d6e1c` switched to
+`JoomilMCPSessions`. After verification, migration `v3` retired `JoomilMCP`
+on version `f0acdb3c-7485-41d2-a7d1-0ec0cf84f14e`. The session opened on
+`JoomilMCPSessions` before retirement remained usable afterward. Returning to
+the retired namespace is no longer possible.
+
 ## v1.3.6 — Golf automotive disambiguation (deployed 2026-12-08)
 
 `Golf GTI`, `Golf GTD`, `Golf GTE` and `Golf R` are explicit aliases

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Miniflare, convertV4MiniflareOptions, Response as WorkerResponse, Log, LogLevel } from "miniflare";
@@ -18,6 +18,8 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
         WRANGLER_SEND_METRICS: "false", WRANGLER_LOG_PATH: `${root}/wrangler.log` },
       timeout: 45000,
     });
+    // The retired class is exported only in the isolated rotation fixture.
+    await appendFile(`${root}/bundle/index.js`, "\nexport { JoomilMCP };\n");
     const calls = [];
     const searches = [];
     const category = { id: 20, name: "Livres", url: "https://www.joomil.ch/annonces/livres/20",
@@ -50,11 +52,12 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
       date_published: "2026-11-19T10:00:00+01:00", has_picture: false, boost: "star",
       vendor: { name: "Vendeur fictif", certified: false }, user_email: "never-exposed@fixture.invalid" };
     const blockedAd = { ...ad, id: 125, title: "never-exposed@fixture.invalid", category: categories[10] };
-    mf = new Miniflare(convertV4MiniflareOptions({
+    const config = {
       rootPath: root, modulesRoot: `${root}/bundle`,
       scriptPath: `${root}/bundle/index.js`, modules: true,
       compatibilityDate: "2025-03-27", compatibilityFlags: ["nodejs_compat"],
       log: new Log(LogLevel.ERROR),
+      durableObjectsPersist: `${root}/storage`,
       durableObjects: { MCP_OBJECT: { className: "JoomilMCP", useSQLite: true } },
       bindings: { JOOMIL_API_BASE: "https://www.joomil.ch", JOOMIL_API_TOKEN: TOKEN },
       ratelimits: {
@@ -93,9 +96,10 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
           total: mixed ? 3 : 1, limit: mixed ? 3 : 1, offset: 0,
           has_more: false, next_offset: null });
       },
-    }));
+    };
+    mf = new Miniflare(convertV4MiniflareOptions(config));
     let identity = 0;
-    async function rpc(client, method, params, notification = false) {
+    async function rpc(client, method, params, notification = false, expectedStatus) {
       identity++;
       const body = { jsonrpc: "2.0", method, ...(params ? { params } : {}),
         ...(!notification ? { id: identity } : {}) };
@@ -104,6 +108,10 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
           "CF-Connecting-IP": "192.0.2.1", "MCP-Protocol-Version": "2025-03-26",
           ...(client.session ? { "Mcp-Session-Id": client.session } : {}) },
         body: JSON.stringify(body) });
+      if (expectedStatus !== undefined) {
+        assert.equal(response.status, expectedStatus);
+        return response.json();
+      }
       client.session = response.headers.get("Mcp-Session-Id") ?? client.session;
       assert.ok(response.status < 400, `MCP HTTP ${response.status}`);
       if (notification) { await response.text(); return; }
@@ -387,6 +395,33 @@ test("real MCP SDK/DO transport, five tools and authenticated fictitious upstrea
     const oversized = await modern("tools/call", { name: "suggest_filters", arguments: { query: "x".repeat(65536) } });
     assert.equal(oversized.status, 413, "Bound POST body before tool parsing");
     assert.equal(calls.length, beforeOversize);
+
+    const beforeCutover = await initialize();
+    await mf.setOptions(convertV4MiniflareOptions({
+      ...config,
+      durableObjects: { MCP_OBJECT: { className: "JoomilMCPSessions", useSQLite: true } },
+    }));
+    const expired = await rpc(beforeCutover, "ping", undefined, false, 404);
+    assert.equal(expired.error.message, "Session not found");
+    const reconnected = await initialize();
+    assert.notEqual(reconnected.session, beforeCutover.session);
+    for (const [name, args] of [
+      ["get_cantons", {}],
+      ["get_categories", { parent_id: 0 }],
+      ["get_classified", { id: 123 }],
+      ["search_classifieds", { q: "livre", limit: 1 }],
+      ["suggest_filters", { query: "livre" }],
+    ]) {
+      const legacyResult = await tool(reconnected, name, args);
+      const modernResult = await modern("tools/call", { name, arguments: args });
+      assert.equal(modernResult.status, 200);
+      const result = modernResult.message.result;
+      assert.equal(result.resultType, "complete", name);
+      assert.deepEqual(result.structuredContent, legacyResult, name);
+    }
+
+    await mf.setOptions(convertV4MiniflareOptions(config));
+    assert.deepEqual(await rpc(beforeCutover, "ping"), {}, "Retained storage allows the original session to resume");
   } finally {
     if (mf) await mf.dispose();
     await rm(root, { recursive: true });

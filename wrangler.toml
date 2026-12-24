@@ -8,11 +8,19 @@ JOOMIL_API_BASE = "https://www.joomil.ch"
 
 [[durable_objects.bindings]]
 name = "MCP_OBJECT"
-class_name = "JoomilMCP"
+class_name = "JoomilMCPSessions"
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["JoomilMCP"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["JoomilMCPSessions"]
+
+[[migrations]]
+tag = "v3"
+deleted_classes = ["JoomilMCP"]
 
 # Approved and deployed 2026-11-19; these namespaces are reserved to this worker.
 # Native counters are approximate and per Cloudflare location, not per user account.
